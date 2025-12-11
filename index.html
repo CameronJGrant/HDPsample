@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Case Definition Builder – ICD-10-CA (BC)</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 20px; background:#f7f7f7; }
+  h1 { font-size: 22px; }
+  .card { background:white; padding:15px; border-radius:10px; margin-bottom:15px; border:1px solid #ccc; }
+  button { padding:8px 12px; border:none; background:#1976d2; color:white; border-radius:6px; font-size:13px; cursor:pointer; }
+  button:hover { background:#0d47a1; }
+  pre { background:black; color:#d7ffd7; padding:10px; border-radius:6px; font-size:13px; white-space:pre-wrap; max-height:260px; overflow:auto; }
+
+  .tree { font-size: 13px; }
+  .tree ul { list-style:none; padding-left:18px; margin:0; }
+  .tree li { margin:2px 0; }
+  .node-row { display:flex; align-items:center; gap:4px; }
+  .toggle { cursor:pointer; width:14px; display:inline-block; text-align:center; user-select:none; }
+  .toggle.invisible { visibility:hidden; }
+  .children.collapsed { display:none; }
+  .node-label { cursor:default; }
+  table { border-collapse:collapse; width:100%; margin-top:8px; font-size:13px; }
+  th, td { border:1px solid #ccc; padding:6px; text-align:left; vertical-align:top; }
+  th { background:#eee; width:28%; }
+</style>
+</head>
+<body>
+
+<h1>ICD-10-CA Case Definition Builder (BC Admin Data)</h1>
+
+<div class="card">
+  <h3>Data Sources</h3>
+  <label><input type="checkbox" id="src_nacrs" checked> NACRS (ED / Ambulatory)</label><br>
+  <label><input type="checkbox" id="src_dad" checked> DAD (Hospital Discharge)</label>
+</div>
+
+<div class="card">
+  <h3>Select ICD-10-CA Codes</h3>
+  <p style="font-size:12px; margin-top:0;">
+    Use the tree below. Selecting a parent selects all children. Deselecting some children makes the parent partially selected.
+    Hover over a label to see the full description.
+  </p>
+  <div id="icdTree" class="tree"></div>
+</div>
+
+<div class="card">
+  <h3>Event Deduplication</h3>
+  <label><input type="checkbox" id="dedupe" checked> Count a maximum of one event per person per 24 hours</label>
+</div>
+
+<div class="card">
+  <h3>Definition Summary (Human-readable)</h3>
+  <button onclick="generateSpec()">Update Summary &amp; JSON</button>
+  <div id="summaryTable" style="margin-top:8px;">No definition generated yet.</div>
+</div>
+
+<div class="card">
+  <h3>Machine-readable Specification (JSON)</h3>
+  <pre id="jsonOutput">{ }</pre>
+</div>
+
+<script>
+// --- Config: truncate label length for display ---
+const MAX_LABEL_LEN = 50;
+
+// --- ICD-10-CA tree (example subset focused on drug poisonings) ---
+const icdTreeData = [
+  {
+    code: "T40",
+    labelFull: "Poisoning by narcotics and psychodysleptics [hallucinogens]",
+    children: [
+      { code:"T40.0", labelFull:"Poisoning by opium", children:[] },
+      { code:"T40.1", labelFull:"Poisoning by heroin", children:[] },
+      { code:"T40.2", labelFull:"Poisoning by other opioids", children:[
+        { code:"T40.20", labelFull:"Poisoning by codeine and derivatives", children:[] },
+        { code:"T40.21", labelFull:"Poisoning by morphine", children:[] },
+        { code:"T40.22", labelFull:"Poisoning by hydromorphone", children:[] },
+        { code:"T40.23", labelFull:"Poisoning by oxycodone", children:[] },
+        { code:"T40.28", labelFull:"Poisoning by other opioids, not elsewhere classified", children:[] }
+      ]},
+      { code:"T40.3", labelFull:"Poisoning by methadone", children:[] },
+      { code:"T40.4", labelFull:"Poisoning by other synthetic narcotics", children:[
+        { code:"T40.40", labelFull:"Poisoning by fentanyl and derivatives", children:[] },
+        { code:"T40.41", labelFull:"Poisoning by tramadol", children:[] },
+        { code:"T40.48", labelFull:"Poisoning by other synthetic narcotics, not elsewhere classified", children:[] }
+      ]},
+      { code:"T40.5", labelFull:"Poisoning by cocaine", children:[] },
+      { code:"T40.6", labelFull:"Poisoning by other and unspecified narcotics [opiate]", children:[] },
+      { code:"T40.7", labelFull:"Poisoning by cannabis (derivatives)", children:[] },
+      { code:"T40.8", labelFull:"Poisoning by LSD", children:[] },
+      { code:"T40.9", labelFull:"Poisoning by other and unspecified psychodysleptics [hallucinogens]", children:[] }
+    ]
+  },
+  {
+    code: "T42",
+    labelFull: "Poisoning by antiepileptic, sedative-hypnotic, and antiparkinsonism drugs",
+    children: [
+      { code:"T42.3", labelFull:"Poisoning by barbiturates", children:[] },
+      { code:"T42.4", labelFull:"Poisoning by benzodiazepines", children:[] },
+      { code:"T42.6", labelFull:"Poisoning by other antiepileptic and sedative-hypnotic drugs", children:[] },
+      { code:"T42.7", labelFull:"Poisoning by antiepileptic and sedative-hypnotic drugs, unspecified", children:[] }
+    ]
+  },
+  {
+    code: "T43",
+    labelFull: "Poisoning by psychotropic drugs, not elsewhere classified",
+    children: [
+      {
+        code:"T43.6",
+        labelFull:"Poisoning by psychostimulants with abuse potential",
+        children:[
+          { code:"T43.60", labelFull:"Poisoning by methamphetamine with abuse potential", children:[] },
+          { code:"T43.68", labelFull:"Poisoning by other specified psychostimulants with abuse potential", children:[] },
+          { code:"T43.69", labelFull:"Poisoning by unspecified psychostimulants with abuse potential", children:[] }
+        ]
+      },
+      { code:"T43.8", labelFull:"Poisoning by other psychotropic drugs, not elsewhere classified", children:[] },
+      { code:"T43.9", labelFull:"Poisoning by psychotropic drug, unspecified", children:[] }
+    ]
+  },
+  {
+    code: "T44",
+    labelFull: "Poisoning by drugs primarily affecting the autonomic nervous system",
+    children: [
+      { code:"T44.9", labelFull:"Poisoning by other and unspecified drugs primarily affecting the autonomic nervous system", children:[] }
+    ]
+  }
+];
+
+// Map code -> data node DOM checkbox
+const codeToCheckbox = {};
+
+// Helper: truncate label for display
+function shortLabel(text) {
+  if (!text) return "";
+  return text.length > MAX_LABEL_LEN ? text.slice(0, MAX_LABEL_LEN - 1) + "…" : text;
+}
+
+// Build tree DOM
+function buildTree(container, nodes) {
+  const ul = document.createElement("ul");
+  nodes.forEach(node => {
+    const li = document.createElement("li");
+    li.dataset.code = node.code;
+
+    const row = document.createElement("div");
+    row.className = "node-row";
+
+    const toggle = document.createElement("span");
+    toggle.className = "toggle";
+    if (node.children && node.children.length > 0) {
+      toggle.textContent = "▾"; // expanded by default
+      toggle.onclick = () => {
+        const childUl = li.querySelector(":scope > ul.children");
+        if (!childUl) return;
+        const collapsed = childUl.classList.toggle("collapsed");
+        toggle.textContent = collapsed ? "▸" : "▾";
+      };
+    } else {
+      toggle.textContent = "";
+      toggle.classList.add("invisible");
+    }
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.className = "node-checkbox";
+    cb.dataset.code = node.code;
+    codeToCheckbox[node.code] = cb;
+
+    cb.addEventListener("change", () => {
+      // propagate down
+      setDescendantsChecked(li, cb.checked);
+      // update ancestors
+      updateAncestors(li);
+    });
+
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "node-label";
+    const fullText = node.code + " — " + node.labelFull;
+    labelSpan.title = fullText;
+    labelSpan.textContent = node.code + " — " + shortLabel(node.labelFull);
+
+    row.appendChild(toggle);
+    row.appendChild(cb);
+    row.appendChild(labelSpan);
+    li.appendChild(row);
+
+    if (node.children && node.children.length > 0) {
+      const childContainer = document.createElement("ul");
+      childContainer.className = "children";
+      buildTree(childContainer, node.children);
+      li.appendChild(childContainer);
+    }
+
+    ul.appendChild(li);
+  });
+  container.appendChild(ul);
+}
+
+function setDescendantsChecked(li, checked) {
+  const boxes = li.querySelectorAll("ul.children .node-checkbox");
+  boxes.forEach(b => {
+    b.indeterminate = false;
+    b.checked = checked;
+  });
+}
+
+function updateAncestors(li) {
+  const parentUl = li.parentElement;
+  if (!parentUl) return;
+  const parentLi = parentUl.closest("li");
+  if (!parentLi) return;
+
+  const parentCheckbox = parentLi.querySelector(":scope > .node-row > .node-checkbox");
+  const childCheckboxes = parentLi.querySelectorAll(":scope > ul.children .node-checkbox");
+
+  let allChecked = true;
+  let noneChecked = true;
+  childCheckboxes.forEach(cb => {
+    if (cb.checked || cb.indeterminate) {
+      noneChecked = false;
+    }
+    if (!cb.checked) {
+      allChecked = false;
+    }
+  });
+
+  if (allChecked) {
+    parentCheckbox.checked = true;
+    parentCheckbox.indeterminate = false;
+  } else if (noneChecked) {
+    parentCheckbox.checked = false;
+    parentCheckbox.indeterminate = false;
+  } else {
+    parentCheckbox.checked = false;
+    parentCheckbox.indeterminate = true;
+  }
+
+  updateAncestors(parentLi);
+}
+
+// Traverse tree & collect selected leaf codes (no children)
+function collectSelectedLeafNodes(nodes, outArr) {
+  nodes.forEach(node => {
+    const cb = codeToCheckbox[node.code];
+    if (!cb) return;
+
+    if (!node.children || node.children.length === 0) {
+      if (cb.checked) {
+        outArr.push({
+          code: node.code,
+          label: node.labelFull
+        });
+      }
+    } else {
+      collectSelectedLeafNodes(node.children, outArr);
+    }
+  });
+}
+
+function generateSummaryTable(json) {
+  const sources = [];
+  if (json.data_sources.NACRS) sources.push("NACRS");
+  if (json.data_sources.DAD) sources.push("DAD");
+
+  const codesHtml = json.icd10_ca_codes.length === 0
+    ? "None selected"
+    : json.icd10_ca_codes
+        .map(c => `${c.code} — ${c.label}`)
+        .join("<br>");
+
+  const dedupeText = json.deduplication.per_24_hours
+    ? "Limit to one event per person per 24-hour window."
+    : "No deduplication within 24 hours.";
+
+  return `
+    <table>
+      <tr>
+        <th>Data sources</th>
+        <td>${sources.length ? sources.join(", ") : "None selected"}</td>
+      </tr>
+      <tr>
+        <th>Included ICD-10-CA codes</th>
+        <td>${codesHtml}</td>
+      </tr>
+      <tr>
+        <th>Deduplication rule</th>
+        <td>${dedupeText}</td>
+      </tr>
+    </table>
+  `;
+}
+
+function generateSpec() {
+  const selectedCodes = [];
+  collectSelectedLeafNodes(icdTreeData, selectedCodes);
+
+  const jsonSpec = {
+    data_sources: {
+      NACRS: document.getElementById("src_nacrs").checked,
+      DAD: document.getElementById("src_dad").checked
+    },
+    icd10_ca_codes: selectedCodes,
+    deduplication: {
+      per_24_hours: document.getElementById("dedupe").checked
+    }
+  };
+
+  document.getElementById("jsonOutput").textContent =
+    JSON.stringify(jsonSpec, null, 2);
+
+  document.getElementById("summaryTable").innerHTML =
+    generateSummaryTable(jsonSpec);
+}
+
+// Initial render
+buildTree(document.getElementById("icdTree"), icdTreeData);
+function generateSpecOnLoadOnce() {
+  generateSpec();
+}
+setTimeout(generateSpecOnLoadOnce, 0);
+</script>
+
+</body>
+</html>
